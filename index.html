@@ -119,6 +119,18 @@
     let pauseTimer = 0;    // short pause after losing a life
     let roundTime = 0;     // time since this round started (for releasing bugs)
 
+    // ---- HIGH SCORE ----
+    // Read the best score from the browser's memory (0 if there is none yet)
+    let highScore = Number(localStorage.getItem('pekHighScore')) || 0;
+
+    // If this game's score beats the record, save it
+    function saveHighScore() {
+      if (score > highScore) {        // BOŞLUK: "büyükse" hangi işaretle yazılır?
+        highScore = score;                // BOŞLUK: yeni rekor hangi değişken olacak?
+        localStorage.setItem('pekHighScore', highScore);   // save it in the browser
+      }
+    }
+
     // Byte, the player
     const player = {
       x: 0, y: 0,          // square Byte is on
@@ -303,6 +315,7 @@
       // All dots eaten = you win!
       if (dotsLeft === 0) {
         state = 'win';
+        saveHighScore();
       }
     }
 
@@ -402,6 +415,7 @@
         if (pauseTimer <= 0) {
           if (lives <= 0) {
             state = 'gameover';
+            saveHighScore();
           } else {
             resetPositions();
             state = 'playing';
@@ -610,6 +624,8 @@
       ctx.font = '12px "Press Start 2P", monospace';
       ctx.textAlign = 'left';
       ctx.fillText('SCORE ' + score, 10, 26);
+      ctx.textAlign = 'center';
+      ctx.fillText('BEST ' + highScore, canvas.width / 2, 26);   // BOŞLUK: rekoru tutan değişkenin adı
 
       ctx.textAlign = 'right';
       ctx.fillText('LIVES', canvas.width - 70, 26);
