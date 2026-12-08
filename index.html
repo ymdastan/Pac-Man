@@ -215,12 +215,30 @@
       roundTime = 0;
     }
 
+    // ---- SOUND ----
+    let audio = null;   // the sound system (created when the game starts)
+
+    // Play a short retro beep. freq = how high the sound is, length = seconds
+    function beep(freq, length) {
+      if (!audio) return;                      // no sound system yet
+      const osc = audio.createOscillator();    // makes the tone
+      const volume = audio.createGain();       // controls how loud it is
+      osc.type = 'square';                     // 'square' sounds like old arcade games
+      osc.frequency.value = freq;              // BOŞLUK: tonun frekansı = fonksiyona gelen hangi değişken?
+      volume.gain.value = 0.1;                 // quiet, so it doesn't hurt your ears
+      osc.connect(volume);
+      volume.connect(audio.destination);       // send it to the speakers
+      osc.start();
+      osc.stop(audio.currentTime + length);       // BOŞLUK: ne kadar süre çalsın = hangi değişken?
+    }
+
     function startGame() {
-      score = 0;
-      lives = START_LIVES;
-      resetMaze();
-      resetPositions();
-      state = 'playing';
+      if (!audio) audio = new AudioContext();
+        score = 0;
+        lives = START_LIVES;
+        resetMaze();
+        resetPositions();
+        state = 'playing';
     }
 
     // =========================================================
@@ -268,6 +286,7 @@
         score += DOT_POINTS;
         grid[player.y][player.x] = ' ';
         dotsLeft--;
+        beep(600, 0.03);
       }
       if (tile === 'o') {
         score += BATTERY_POINTS;
@@ -275,6 +294,7 @@
         dotsLeft--;
         // Battery! All bugs outside the house get scared
         scaredTimer = SCARED_TIME_MS;
+        beep(500, 0.3);
         bugs.forEach(bug => {
           if (!inHouse(bug.x, bug.y)) bug.scared = true;
         });
@@ -355,6 +375,7 @@
           if (bug.scared) {
             // Byte catches the bug! Send it back to the house
             score += BUG_POINTS;
+            beep(1000, 0.2);
             bug.scared = false;
             bug.x = bug.prevX = bug.startX;
             bug.y = bug.prevY = bug.startY;
@@ -364,6 +385,7 @@
           } else if (state === 'playing') {
             // The bug got Byte: lose a life
             lives--;
+            beep(150, 0.6);
             state = 'dead';
             pauseTimer = 1500;
           }
