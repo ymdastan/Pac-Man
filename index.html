@@ -1,0 +1,663 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>BYTE RUN</title>
+  <!-- Pixel-style font from Google Fonts -->
+  <link href="https://fonts.googleapis.com/css2?family=Press+Start+2P&display=swap" rel="stylesheet">
+  <style>
+    /* Page: black background, game in the middle */
+    body {
+      margin: 0;
+      height: 100vh;
+      background: #000;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      font-family: 'Press Start 2P', monospace;
+      color: #fff;
+    }
+
+    canvas {
+      background: #000;
+      border: 3px solid #2121ff;
+      box-shadow: 0 0 20px #2121ff;
+    }
+
+    .help {
+      margin-top: 16px;
+      font-size: 10px;
+      color: #888;
+    }
+  </style>
+</head>
+<body>
+  <canvas id="game"></canvas>
+  <p class="help">Arrow keys = move &nbsp;|&nbsp; Space = start</p>
+
+  <script>
+    // =========================================================
+    // SETTINGS - change these numbers to change the game!
+    // =========================================================
+    const TILE = 24;               // size of one maze square in pixels
+    const TOP_BAR = 40;            // space at the top for score and lives
+    const START_LIVES = 3;         // how many lives the player starts with
+
+    const PLAYER_STEP_MS = 150;    // time for Byte to move one square (smaller = faster)
+    const ENEMY_STEP_MS = 190;     // time for a bug to move one square
+    const SCARED_STEP_MS = 300;    // bugs are slower when they are scared
+    const SCARED_TIME_MS = 6000;   // how long bugs stay scared after a battery
+
+    const DOT_POINTS = 10;         // points for a small dot
+    const BATTERY_POINTS = 50;     // points for a battery
+    const BUG_POINTS = 200;        // points for catching a scared bug
+
+    const WALL_COLOR = '#2121ff';  // neon blue walls
+    const DOT_COLOR = '#ffd6a5';
+    const PLAYER_COLOR = '#ffe600';
+
+    // =========================================================
+    // THE MAZE
+    //   #  = wall
+    //   .  = small dot
+    //   o  = battery (big dot)
+    //   -  = door of the bug house (only bugs can go through)
+    //   P  = where Byte starts
+    //   E  = where the bugs start
+    //   (space) = empty path
+    // Every row must have the same length!
+    // =========================================================
+    const MAZE = [
+      '###################',
+      '#o.......#.......o#',
+      '#.##.###.#.###.##.#',
+      '#.................#',
+      '#.##.#.#####.#.##.#',
+      '#....#...#...#....#',
+      '####.### # ###.####',
+      '####.#       #.####',
+      '####.# ##-## #.####',
+      '#....  #EEE#  ....#',
+      '####.# ##### #.####',
+      '####.#       #.####',
+      '####.# ##### #.####',
+      '#........#........#',
+      '#.##.###.#.###.##.#',
+      '#o.#.....P.....#.o#',
+      '##.#.#.#####.#.#.##',
+      '#....#...#...#....#',
+      '#.######.#.######.#',
+      '#.................#',
+      '###################'
+    ];
+
+    const COLS = MAZE[0].length;
+    const ROWS = MAZE.length;
+
+    // The square just outside the bug house door (bugs walk here to leave)
+    const HOUSE_EXIT = { x: 9, y: 7 };
+
+    // =========================================================
+    // CANVAS SETUP
+    // =========================================================
+    const canvas = document.getElementById('game');
+    const ctx = canvas.getContext('2d');
+    canvas.width = COLS * TILE;
+    canvas.height = ROWS * TILE + TOP_BAR;
+
+    // =========================================================
+    // GAME STATE
+    // =========================================================
+    let state = 'start';   // 'start', 'playing', 'dead', 'win', 'gameover'
+    let grid = [];         // a copy of the maze we can change (dots get eaten)
+    let dotsLeft = 0;
+    let score = 0;
+    let lives = START_LIVES;
+    let scaredTimer = 0;   // counts down while bugs are scared
+    let pauseTimer = 0;    // short pause after losing a life
+    let roundTime = 0;     // time since this round started (for releasing bugs)
+
+    // Byte, the player
+    const player = {
+      x: 0, y: 0,          // square Byte is on
+      prevX: 0, prevY: 0,  // square Byte came from (for smooth movement)
+      dir: { x: 0, y: 0 },     // direction Byte is moving
+      nextDir: { x: 0, y: 0 }, // direction the player pressed
+      timer: 0
+    };
+
+    // The three bugs
+    const bugs = [
+      { name: 'red',    color: '#ff3b3b', releaseAfter: 0 },
+      { name: 'purple', color: '#c04bff', releaseAfter: 3000 },
+      { name: 'orange', color: '#ff9a1f', releaseAfter: 6000 }
+    ];
+
+    // =========================================================
+    // HELPER FUNCTIONS
+    // =========================================================
+
+    // Is this square a wall? (outside the maze counts as wall)
+    function isWall(x, y) {
+      if (x < 0 || y < 0 || x >= COLS || y >= ROWS) return true;
+      return grid[y][x] === '#';
+    }
+
+    // Can the PLAYER walk here? (walls and the bug door are blocked)
+    function playerCanWalk(x, y) {
+      return !isWall(x, y) && grid[y][x] !== '-';
+    }
+
+    // Can a BUG walk here? (only walls are blocked)
+    function bugCanWalk(x, y) {
+      return !isWall(x, y);
+    }
+
+    // Is this square inside the bug house (or its door)?
+    function inHouse(x, y) {
+      return (y === 8 || y === 9) && x >= 8 && x <= 10;
+    }
+
+    // Distance between two squares (straight line, squared)
+    function distance(x1, y1, x2, y2) {
+      return (x1 - x2) * (x1 - x2) + (y1 - y2) * (y1 - y2);
+    }
+
+    const DIRECTIONS = [
+      { x: 0, y: -1 },  // up
+      { x: -1, y: 0 },  // left
+      { x: 0, y: 1 },   // down
+      { x: 1, y: 0 }    // right
+    ];
+
+    // =========================================================
+    // SETTING UP A NEW GAME / A NEW LIFE
+    // =========================================================
+
+    // Build a fresh maze with all dots
+    function resetMaze() {
+      grid = MAZE.map(row => row.split(''));
+      dotsLeft = 0;
+      for (let y = 0; y < ROWS; y++) {
+        for (let x = 0; x < COLS; x++) {
+          if (grid[y][x] === '.' || grid[y][x] === 'o') dotsLeft++;
+        }
+      }
+    }
+
+    // Put Byte and the bugs back at their starting squares
+    function resetPositions() {
+      let bugIndex = 0;
+      for (let y = 0; y < ROWS; y++) {
+        for (let x = 0; x < COLS; x++) {
+          if (MAZE[y][x] === 'P') {
+            player.x = player.prevX = x;
+            player.y = player.prevY = y;
+          }
+          if (MAZE[y][x] === 'E' && bugIndex < bugs.length) {
+            const bug = bugs[bugIndex];
+            bug.x = bug.prevX = bug.startX = x;
+            bug.y = bug.prevY = bug.startY = y;
+            bug.dir = { x: 0, y: -1 };
+            bug.timer = 0;
+            bug.scared = false;
+            bug.waitUntil = bug.releaseAfter;
+            bugIndex++;
+          }
+        }
+      }
+      player.dir = { x: 0, y: 0 };
+      player.nextDir = { x: 0, y: 0 };
+      player.timer = 0;
+      scaredTimer = 0;
+      roundTime = 0;
+    }
+
+    function startGame() {
+      score = 0;
+      lives = START_LIVES;
+      resetMaze();
+      resetPositions();
+      state = 'playing';
+    }
+
+    // =========================================================
+    // KEYBOARD
+    // =========================================================
+    document.addEventListener('keydown', (e) => {
+      if (e.code === 'Space') {
+        e.preventDefault();
+        if (state === 'start' || state === 'gameover' || state === 'win') {
+          startGame();
+        }
+      }
+      // Remember the direction the player wants. Byte turns as soon as it can.
+      if (e.code === 'ArrowUp')    { player.nextDir = { x: 0, y: -1 }; e.preventDefault(); }
+      if (e.code === 'ArrowDown')  { player.nextDir = { x: 0, y: 1 };  e.preventDefault(); }
+      if (e.code === 'ArrowLeft')  { player.nextDir = { x: -1, y: 0 }; e.preventDefault(); }
+      if (e.code === 'ArrowRight') { player.nextDir = { x: 1, y: 0 };  e.preventDefault(); }
+    });
+
+    // =========================================================
+    // MOVING BYTE (one square at a time)
+    // =========================================================
+    function stepPlayer() {
+      player.prevX = player.x;
+      player.prevY = player.y;
+
+      // Try to turn to the direction the player pressed
+      const nx = player.x + player.nextDir.x;
+      const ny = player.y + player.nextDir.y;
+      if (playerCanWalk(nx, ny)) {
+        player.dir = player.nextDir;
+      }
+
+      // Move forward if there is no wall
+      const fx = player.x + player.dir.x;
+      const fy = player.y + player.dir.y;
+      if (playerCanWalk(fx, fy)) {
+        player.x = fx;
+        player.y = fy;
+      }
+
+      // Eat what is on this square
+      const tile = grid[player.y][player.x];
+      if (tile === '.') {
+        score += DOT_POINTS;
+        grid[player.y][player.x] = ' ';
+        dotsLeft--;
+      }
+      if (tile === 'o') {
+        score += BATTERY_POINTS;
+        grid[player.y][player.x] = ' ';
+        dotsLeft--;
+        // Battery! All bugs outside the house get scared
+        scaredTimer = SCARED_TIME_MS;
+        bugs.forEach(bug => {
+          if (!inHouse(bug.x, bug.y)) bug.scared = true;
+        });
+      }
+
+      // All dots eaten = you win!
+      if (dotsLeft === 0) {
+        state = 'win';
+      }
+    }
+
+    // =========================================================
+    // MOVING A BUG (one square at a time)
+    // =========================================================
+    function stepBug(bug) {
+      bug.prevX = bug.x;
+      bug.prevY = bug.y;
+
+      // Where does this bug want to go?
+      let target;
+      if (inHouse(bug.x, bug.y)) {
+        target = HOUSE_EXIT;                       // leave the house first
+      } else if (bug.name === 'red') {
+        target = { x: player.x, y: player.y };     // red chases Byte directly
+      } else if (bug.name === 'purple') {
+        // purple tries to get in front of Byte
+        target = { x: player.x + player.dir.x * 4, y: player.y + player.dir.y * 4 };
+      } else {
+        // orange chases when far away, but wanders off when close
+        const far = distance(bug.x, bug.y, player.x, player.y) > 36;
+        target = far ? { x: player.x, y: player.y } : { x: 1, y: ROWS - 2 };
+      }
+
+      // Find all directions the bug can go (no turning back, unless stuck)
+      let options = DIRECTIONS.filter(d => {
+        const isReverse = d.x === -bug.dir.x && d.y === -bug.dir.y;
+        return bugCanWalk(bug.x + d.x, bug.y + d.y) && (!isReverse || inHouse(bug.x, bug.y));
+      });
+      // Don't walk back into the house once outside
+      options = options.filter(d => inHouse(bug.x, bug.y) || !inHouse(bug.x + d.x, bug.y + d.y));
+      if (options.length === 0) {
+        options = [{ x: -bug.dir.x, y: -bug.dir.y }]; // dead end: turn around
+      }
+
+      let choice;
+      if (bug.scared && !inHouse(bug.x, bug.y)) {
+        // Scared bugs pick a random direction
+        choice = options[Math.floor(Math.random() * options.length)];
+      } else {
+        // Pick the direction that gets closest to the target
+        choice = options[0];
+        let best = Infinity;
+        options.forEach(d => {
+          const dist = distance(bug.x + d.x, bug.y + d.y, target.x, target.y);
+          if (dist < best) {
+            best = dist;
+            choice = d;
+          }
+        });
+      }
+
+      bug.dir = choice;
+      bug.x += choice.x;
+      bug.y += choice.y;
+    }
+
+    // =========================================================
+    // BYTE MEETS A BUG
+    // =========================================================
+    function checkCollisions() {
+      bugs.forEach(bug => {
+        const sameSquare = bug.x === player.x && bug.y === player.y;
+        // they swapped squares (walked through each other)
+        const crossed = bug.x === player.prevX && bug.y === player.prevY &&
+                        bug.prevX === player.x && bug.prevY === player.y;
+
+        if (sameSquare || crossed) {
+          if (bug.scared) {
+            // Byte catches the bug! Send it back to the house
+            score += BUG_POINTS;
+            bug.scared = false;
+            bug.x = bug.prevX = bug.startX;
+            bug.y = bug.prevY = bug.startY;
+            bug.dir = { x: 0, y: -1 };
+            bug.timer = 0;
+            bug.waitUntil = roundTime + 1500;
+          } else if (state === 'playing') {
+            // The bug got Byte: lose a life
+            lives--;
+            state = 'dead';
+            pauseTimer = 1500;
+          }
+        }
+      });
+    }
+
+    // =========================================================
+    // UPDATE (runs every frame)
+    // =========================================================
+    function update(dt) {
+      if (state === 'dead') {
+        pauseTimer -= dt;
+        if (pauseTimer <= 0) {
+          if (lives <= 0) {
+            state = 'gameover';
+          } else {
+            resetPositions();
+            state = 'playing';
+          }
+        }
+        return;
+      }
+
+      if (state !== 'playing') return;
+
+      roundTime += dt;
+
+      // Scared time counts down
+      if (scaredTimer > 0) {
+        scaredTimer -= dt;
+        if (scaredTimer <= 0) {
+          bugs.forEach(bug => bug.scared = false);
+        }
+      }
+
+      // Move Byte when its timer is full
+      player.timer += dt;
+      while (player.timer >= PLAYER_STEP_MS && state === 'playing') {
+        player.timer -= PLAYER_STEP_MS;
+        stepPlayer();
+        checkCollisions();
+      }
+
+      // Move each bug when its timer is full
+      bugs.forEach(bug => {
+        if (roundTime < bug.waitUntil) return; // still waiting in the house
+        const stepTime = bug.scared ? SCARED_STEP_MS : ENEMY_STEP_MS;
+        bug.timer += dt;
+        while (bug.timer >= stepTime && state === 'playing') {
+          bug.timer -= stepTime;
+          stepBug(bug);
+          checkCollisions();
+        }
+      });
+    }
+
+    // =========================================================
+    // DRAWING
+    // =========================================================
+
+    // Turn a square position into pixels (center of the square)
+    function px(x) { return x * TILE + TILE / 2; }
+    function py(y) { return y * TILE + TILE / 2 + TOP_BAR; }
+
+    // Smooth position between the old square and the new square
+    function smooth(prev, now, timer, stepTime) {
+      const t = Math.min(timer / stepTime, 1);
+      return prev + (now - prev) * t;
+    }
+
+    function drawMaze() {
+      ctx.strokeStyle = WALL_COLOR;
+      ctx.lineWidth = 3;
+      ctx.shadowColor = WALL_COLOR;
+      ctx.shadowBlur = 10;
+
+      // For every wall square, draw a line on each side that touches a path.
+      // This makes neon outlines instead of solid blocks.
+      ctx.beginPath();
+      for (let y = 0; y < ROWS; y++) {
+        for (let x = 0; x < COLS; x++) {
+          if (grid[y][x] !== '#') continue;
+          const left = x * TILE + 4, right = (x + 1) * TILE - 4;
+          const top = y * TILE + TOP_BAR + 4, bottom = (y + 1) * TILE + TOP_BAR - 4;
+          const cx = x * TILE + TILE / 2, cy = y * TILE + TOP_BAR + TILE / 2;
+
+          // connect to wall neighbours so the outline looks like one shape
+          if (!isWall(x, y - 1)) { ctx.moveTo(left, top); ctx.lineTo(right, top); }
+          if (!isWall(x, y + 1)) { ctx.moveTo(left, bottom); ctx.lineTo(right, bottom); }
+          if (!isWall(x - 1, y)) { ctx.moveTo(left, top); ctx.lineTo(left, bottom); }
+          if (!isWall(x + 1, y)) { ctx.moveTo(right, top); ctx.lineTo(right, bottom); }
+          if (isWall(x + 1, y)) {
+            if (!isWall(x, y - 1)) { ctx.moveTo(right, top); ctx.lineTo(right + 8, top); }
+            if (!isWall(x, y + 1)) { ctx.moveTo(right, bottom); ctx.lineTo(right + 8, bottom); }
+          }
+          if (isWall(x, y + 1)) {
+            if (!isWall(x - 1, y)) { ctx.moveTo(left, bottom); ctx.lineTo(left, bottom + 8); }
+            if (!isWall(x + 1, y)) { ctx.moveTo(right, bottom); ctx.lineTo(right, bottom + 8); }
+          }
+        }
+      }
+      ctx.stroke();
+
+      // The bug house door
+      ctx.strokeStyle = '#ff8bd8';
+      ctx.shadowColor = '#ff8bd8';
+      ctx.beginPath();
+      for (let y = 0; y < ROWS; y++) {
+        for (let x = 0; x < COLS; x++) {
+          if (grid[y][x] === '-') {
+            ctx.moveTo(x * TILE, py(y));
+            ctx.lineTo((x + 1) * TILE, py(y));
+          }
+        }
+      }
+      ctx.stroke();
+      ctx.shadowBlur = 0;
+    }
+
+    function drawDots(time) {
+      for (let y = 0; y < ROWS; y++) {
+        for (let x = 0; x < COLS; x++) {
+          const tile = grid[y][x];
+          if (tile === '.') {
+            ctx.fillStyle = DOT_COLOR;
+            ctx.shadowColor = DOT_COLOR;
+            ctx.shadowBlur = 6;
+            ctx.beginPath();
+            ctx.arc(px(x), py(y), 2.5, 0, Math.PI * 2);
+            ctx.fill();
+          }
+          if (tile === 'o') {
+            // batteries blink
+            if (Math.floor(time / 250) % 2 === 0) {
+              ctx.fillStyle = '#7dff7d';
+              ctx.shadowColor = '#7dff7d';
+              ctx.shadowBlur = 12;
+              // little battery shape
+              ctx.fillRect(px(x) - 5, py(y) - 8, 10, 16);
+              ctx.fillRect(px(x) - 2, py(y) - 11, 4, 3);
+            }
+          }
+        }
+      }
+      ctx.shadowBlur = 0;
+    }
+
+    // Byte: a small yellow robot
+    function drawPlayer() {
+      const x = px(smooth(player.prevX, player.x, player.timer, PLAYER_STEP_MS));
+      const y = py(smooth(player.prevY, player.y, player.timer, PLAYER_STEP_MS));
+
+      ctx.fillStyle = PLAYER_COLOR;
+      ctx.shadowColor = PLAYER_COLOR;
+      ctx.shadowBlur = 12;
+
+      // body
+      ctx.fillRect(x - 8, y - 6, 16, 14);
+      // antenna
+      ctx.fillRect(x - 1, y - 11, 2, 5);
+      ctx.beginPath();
+      ctx.arc(x, y - 11, 2.5, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.shadowBlur = 0;
+
+      // eyes look the way Byte is moving
+      ctx.fillStyle = '#000';
+      const lx = player.dir.x * 2, ly = player.dir.y * 2;
+      ctx.fillRect(x - 5 + lx, y - 2 + ly, 3, 3);
+      ctx.fillRect(x + 2 + lx, y - 2 + ly, 3, 3);
+    }
+
+    // A bug: round body, little legs, eyes
+    function drawBug(bug, time) {
+      const stepTime = bug.scared ? SCARED_STEP_MS : ENEMY_STEP_MS;
+      const moving = roundTime >= bug.waitUntil;
+      const x = px(moving ? smooth(bug.prevX, bug.x, bug.timer, stepTime) : bug.x);
+      const y = py(moving ? smooth(bug.prevY, bug.y, bug.timer, stepTime) : bug.y);
+
+      let color = bug.color;
+      if (bug.scared) {
+        // blue when scared, blinking white near the end
+        color = (scaredTimer < 2000 && Math.floor(time / 200) % 2 === 0) ? '#ffffff' : '#3b6bff';
+      }
+
+      ctx.fillStyle = color;
+      ctx.strokeStyle = color;
+      ctx.shadowColor = color;
+      ctx.shadowBlur = 10;
+      ctx.lineWidth = 2;
+
+      // legs (wiggle a little)
+      const wiggle = Math.floor(time / 120) % 2 === 0 ? 2 : -2;
+      ctx.beginPath();
+      for (let i = -1; i <= 1; i++) {
+        ctx.moveTo(x - 6, y + i * 4);
+        ctx.lineTo(x - 11, y + i * 4 + wiggle);
+        ctx.moveTo(x + 6, y + i * 4);
+        ctx.lineTo(x + 11, y + i * 4 - wiggle);
+      }
+      ctx.stroke();
+
+      // body
+      ctx.beginPath();
+      ctx.ellipse(x, y, 7, 9, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.shadowBlur = 0;
+
+      // eyes
+      ctx.fillStyle = '#fff';
+      ctx.fillRect(x - 5, y - 5, 4, 4);
+      ctx.fillRect(x + 1, y - 5, 4, 4);
+      ctx.fillStyle = '#000';
+      ctx.fillRect(x - 4 + bug.dir.x, y - 4 + bug.dir.y, 2, 2);
+      ctx.fillRect(x + 2 + bug.dir.x, y - 4 + bug.dir.y, 2, 2);
+    }
+
+    // Score and lives at the top
+    function drawTopBar() {
+      ctx.fillStyle = '#fff';
+      ctx.font = '12px "Press Start 2P", monospace';
+      ctx.textAlign = 'left';
+      ctx.fillText('SCORE ' + score, 10, 26);
+
+      ctx.textAlign = 'right';
+      ctx.fillText('LIVES', canvas.width - 70, 26);
+      // little yellow squares for each life
+      ctx.fillStyle = PLAYER_COLOR;
+      for (let i = 0; i < lives; i++) {
+        ctx.fillRect(canvas.width - 60 + i * 18, 14, 12, 12);
+      }
+    }
+
+    // Big text in the middle of the screen
+    function drawMessage(title, line1, line2, color) {
+      ctx.fillStyle = 'rgba(0, 0, 0, 0.75)';
+      ctx.fillRect(0, TOP_BAR, canvas.width, canvas.height - TOP_BAR);
+
+      ctx.textAlign = 'center';
+      ctx.fillStyle = color;
+      ctx.shadowColor = color;
+      ctx.shadowBlur = 15;
+      ctx.font = '32px "Press Start 2P", monospace';
+      ctx.fillText(title, canvas.width / 2, canvas.height / 2 - 30);
+      ctx.shadowBlur = 0;
+
+      ctx.fillStyle = '#fff';
+      ctx.font = '12px "Press Start 2P", monospace';
+      if (line1) ctx.fillText(line1, canvas.width / 2, canvas.height / 2 + 20);
+      if (line2) ctx.fillText(line2, canvas.width / 2, canvas.height / 2 + 50);
+    }
+
+    function draw(time) {
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+      drawMaze();
+      drawDots(time);
+      bugs.forEach(bug => drawBug(bug, time));
+      // Byte blinks after losing a life
+      if (!(state === 'dead' && Math.floor(time / 150) % 2 === 0)) {
+        drawPlayer();
+      }
+      drawTopBar();
+
+      if (state === 'start') {
+        drawMessage('BYTE RUN', 'Press Space to start', 'Eat all the dots!', PLAYER_COLOR);
+      }
+      if (state === 'gameover') {
+        drawMessage('GAME OVER', 'Final score: ' + score, 'Press Space to play again', '#ff3b3b');
+      }
+      if (state === 'win') {
+        drawMessage('YOU WIN!', 'Final score: ' + score, 'Press Space to play again', '#7dff7d');
+      }
+    }
+
+    // =========================================================
+    // GAME LOOP
+    // =========================================================
+    let lastTime = 0;
+    function loop(time) {
+      // dt = milliseconds since the last frame (capped so a lag spike can't break things)
+      const dt = Math.min(time - lastTime, 100);
+      lastTime = time;
+
+      update(dt);
+      draw(time);
+      requestAnimationFrame(loop);
+    }
+
+    // Start everything
+    resetMaze();
+    resetPositions();
+    requestAnimationFrame(loop);
+  </script>
+</body>
+</html>
