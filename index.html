@@ -53,6 +53,8 @@
     const DOT_POINTS = 10;         // points for a small dot
     const BATTERY_POINTS = 50;     // points for a battery
     const BUG_POINTS = 200;        // points for catching a scared bug
+    const SCATTER_TIME_MS = 7000;  // bugs go to their corners for this long
+    const CHASE_TIME_MS = 20000;   // then they chase Byte for this long
 
     const WALL_COLOR = '#2121ff';  // neon blue walls
     const DOT_COLOR = '#ffd6a5';
@@ -131,6 +133,13 @@
       }
     }
 
+    // ---- SCATTER MODE ----
+    // Bugs take turns: first they scatter to their corners, then they chase.
+    function isScatterTime() {
+      const cycle = roundTime % (SCATTER_TIME_MS + CHASE_TIME_MS);  // where we are in the loop
+      return cycle < SCATTER_TIME_MS;            // BOŞLUK: dağılma süresi ayarının adı
+    }
+
     // Byte, the player
     const player = {
       x: 0, y: 0,          // square Byte is on
@@ -142,9 +151,9 @@
 
     // The three bugs
     const bugs = [
-      { name: 'red',    color: '#A855F7', releaseAfter: 0 },
-      { name: 'purple', color: '#84CC16', releaseAfter: 3000 },
-      { name: 'orange', color: '#FACC15', releaseAfter: 6000 }
+      { name: 'red',    color: '#A855F7', releaseAfter: 0,    corner: { x: 17, y: 1 } },   // top right
+      { name: 'purple', color: '#84CC16', releaseAfter: 3000, corner: { x: 1,  y: 1 } },   // top left
+      { name: 'orange', color: '#FACC15', releaseAfter: 6000, corner: { x: 1,  y: 19 } }   // bottom left
     ];
 
     // =========================================================
@@ -330,6 +339,8 @@
       let target;
       if (inHouse(bug.x, bug.y)) {
         target = HOUSE_EXIT;                       // leave the house first
+      } else if (isScatterTime()) {
+        target = bug.corner;                 // BOŞLUK: böceğe eklediğimiz köşe bilgisinin adı
       } else if (bug.name === 'red') {
         target = { x: player.x, y: player.y };     // red chases Byte directly
       } else if (bug.name === 'purple') {
